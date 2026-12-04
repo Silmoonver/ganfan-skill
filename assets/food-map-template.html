@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>__CITY__ 美食地图</title>
+<!--
+  干饭 Pro · 交互式地图模板（离线自包含版）
+  不要直接打开本模板；请用 scripts/build_map.py 注入数据并内联依赖后生成最终 HTML。
+  依赖库位于同目录 vendor/，由 build_map.py 内联进本文件，成品可离线双击打开。
+  底图默认高德瓦片（GCJ-02，与高德 API 坐标一致）；可一键切换 OSM。
+-->
+__VENDOR_CSS__
+<style>
+  :root{
+    --high:#2e7d32; --medium:#f9a825; --low:#9e9e9e;
+    --panel-bg:#ffffff; --text:#1f2933; --muted:#6b7280;
+  }
+  *{box-sizing:border-box;}
+  body{margin:0;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;color:var(--text);background:#f5f6f8;}
+  header{padding:14px 20px;background:var(--panel-bg);border-bottom:1px solid #e5e7eb;display:flex;flex-wrap:wrap;gap:12px;align-items:center;}
+  header h1{margin:0;font-size:18px;font-weight:600;}
+  header .sub{font-size:12px;color:var(--muted);}
+  .toolbar{margin-left:auto;display:flex;flex-wrap:wrap;gap:8px;align-items:center;font-size:13px;}
+  .toolbar button,.toolbar select{padding:6px 10px;border:1px solid #d1d5db;border-radius:6px;background:#fff;cursor:pointer;font-size:13px;color:var(--text);}
+  .toolbar button.active{background:#2563eb;color:#fff;border-color:#2563eb;}
+  #map{height:calc(100vh - 58px);width:100%;background:#e8eaed;}
+  .legend{padding:8px 10px;background:rgba(255,255,255,.94);border-radius:8px;box-shadow:0 1px 4px rgba(0,0,0,.15);font-size:12px;line-height:1.7;}
+  .legend i{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;}
+  .popup h3{margin:0 0 6px;font-size:15px;}
+  .popup .score{font-weight:700;font-size:16px;}
+  .popup .row{margin:4px 0;font-size:13px;line-height:1.5;}
+  .popup .tag{display:inline-block;padding:1px 7px;border-radius:10px;background:#eef2ff;color:#4338ca;font-size:11px;margin-right:4px;}
+  .popup .src{font-size:11px;color:var(--muted);word-break:break-all;}
+  .popup .warn{font-size:11px;color:#b45309;background:#fffbeb;padding:4px 6px;border-radius:4px;}
+  .footer-note{position:absolute;bottom:12px;left:12px;z-index:500;background:rgba(255,255,255,.94);padding:8px 12px;border-radius:8px;font-size:11px;color:var(--muted);box-shadow:0 1px 4px rgba(0,0,0,.12);max-width:420px;line-height:1.6;}
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>__CITY__ 美食地图</h1>
+    <div class="sub" id="summary"></div>
+  </div>
+  <div class="toolbar">
+    <label>筛选：<select id="categoryFilter"><option value="all">全部类别</option></select></label>
+    <button id="btnCluster" class="active">聚合视图</button>
+    <button id="btnHeat">热力视图</button>
+    <button id="btnTile">底图：高德</button>
+  </div>
+</header>
+<div id="map"></div>
+<div class="footer-note">
+  人均与必点菜为检索时点参考，实际以到店为准；坐标为地理编码结果，可能有数十米偏差。<br>
+  标记「疑似商单」的来源已降权或排除；博主推荐仍可能包含未识别的商业合作，请结合多源信号判断。
+</div>
+
+__VENDOR_JS__
+<script>
+(function(){
+  if (typeof L === 'undefined') {
+    document.getElementById('map').innerHTML = '<div style="padding:40px;font-size:15px">地图依赖未内联。请用 scripts/build_map.py 生成最终 HTML。</div>';
+    return;
+  }
+  // build_map.py 会把下方 /*__DATA__*/ 后的对象替换为真实数据；模板直接打开时为空数组，不会报错。
+  const DATA = /*__DATA__*/ {city:"__CITY__", center:[35.8617,104.1954], restaurants:[]};
+
+  const amap = L.tileLayer('https://webrd0{s}.is.autonavi.com/appmaptile?lang=zh_cn&size=1&scale=1&style=7&x={x}&y={y}&z={z}', {
+    subdomains:['1','2','3','4'], maxZoom:18,
+    attribution:'地图数据 &copy; 高德地图'
+  });
+  const osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    maxZoom:18, attribution:'&copy; OpenStreetMap contributors'
+  });
+  const map = L.map('map', { zoomControl:true }).setView(DATA.center || [35.8617,104.1954], 11);
+  amap.addTo(map);
+
+  const colorFor = c => c === 'high' ? 'var(--high)' : c === 'medium' ? 'var(--medium)' : 'var(--low)';
+  const iconFor = c => L.divIcon({
+    className:'',
+    html:`<div style="width:16px;height:16px;border-radius:50%;background:${colorFor(c)};border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,.35);"></div>`,
+    iconSize:[16,16], iconAnchor:[8,8]
+  });
+
+  function popupHtml(r) {
+    const dishes = (r.must_order || []).map(d => `<span class="tag">${d}</span>`).join('');
+    const sources = (r.sources || []).join('、');
+    const ad = r.ad_risk === 'medium'
+      ? '<div class="warn">部分来源疑似商业合作，已降权</div>'
+      : (r.ad_risk === 'high' ? '<div class="warn">疑似商单来源，未计入推荐</div>' : '');
+    return `<div class="popup">
+      <h3>${r.name}</h3>
+      <div class="row"><span class="score">${r.score === '不可计算' ? '评分不可计算' : r.score + '/10'}</span> · 一致性 ${r.consistency || '—'} · ${r.dish}</div>
+      <div class="row">人均：${r.avg_price || '暂无可靠数据'}</div>
+      <div class="row">必点菜参考：${dishes || '暂无可靠数据'}</div>
+      <div class="row">${r.note || ''}</div>
+      ${ad}
+      <div class="src">来源：${sources || '暂无可靠数据'}</div>
+    </div>`;
+  }
+
+  const cluster = L.markerClusterGroup();
+  const markers = [];
+  function render(filter) {
+    cluster.clearLayers();
+    markers.forEach(m => map.removeLayer(m));
+    markers.length = 0;
+    DATA.restaurants.filter(r => filter === 'all' || r.category === filter).forEach(r => {
+      if (typeof r.lat !== 'number' || typeof r.lng !== 'number') return;
+      const marker = L.marker([r.lat, r.lng], {icon:iconFor(r.confidence)}).bindPopup(popupHtml(r));
+      cluster.addLayer(marker);
+      markers.push(marker);
+    });
+  }
+
+  let heat = null;
+  function renderHeat(filter) {
+    if (heat) { map.removeLayer(heat); heat = null; }
+    const points = DATA.restaurants
+      .filter(r => (filter === 'all' || r.category === filter) && typeof r.lat === 'number' && typeof r.score === 'number')
+      .map(r => [r.lat, r.lng, Math.max(0, Math.min(1, r.score / 10))]);
+    if (points.length) heat = L.heatLayer(points, {radius:28, blur:20, maxZoom:13}).addTo(map);
+  }
+
+  const legend = L.control({position:'bottomright'});
+  legend.onAdd = () => {
+    const div = L.DomUtil.create('div','legend');
+    div.innerHTML = `<strong>置信度</strong><br>
+      <i style="background:var(--high)"></i>高（≥8）<br>
+      <i style="background:var(--medium)"></i>中（6.5—8）<br>
+      <i style="background:var(--low)"></i>低（&lt;6.5，附录）`;
+    return div;
+  };
+  legend.addTo(map);
+
+  const cats = [...new Set(DATA.restaurants.map(r => r.category).filter(Boolean))];
+  const sel = document.getElementById('categoryFilter');
+  cats.forEach(c => { const o = document.createElement('option'); o.value = c; o.textContent = c; sel.appendChild(o); });
+  document.getElementById('summary').textContent =
+    `${DATA.city || ''} · 共 ${DATA.restaurants.length} 家推荐餐厅 · ${cats.length} 个类别`;
+  sel.addEventListener('change', () => {
+    const f = sel.value; render(f);
+    if (heat) renderHeat(f);
+  });
+
+  const btnC = document.getElementById('btnCluster'), btnH = document.getElementById('btnHeat'), btnT = document.getElementById('btnTile');
+  btnC.addEventListener('click', () => {
+    if (heat) { map.removeLayer(heat); heat = null; }
+    cluster.addTo(map); btnC.classList.add('active'); btnH.classList.remove('active');
+  });
+  btnH.addEventListener('click', () => {
+    if (map.hasLayer(cluster)) map.removeLayer(cluster);
+    renderHeat(sel.value); btnH.classList.add('active'); btnC.classList.remove('active');
+  });
+  btnT.addEventListener('click', () => {
+    const useAmap = map.hasLayer(amap);
+    map.removeLayer(useAmap ? amap : osm);
+    (useAmap ? osm : amap).addTo(map);
+    btnT.textContent = '底图：' + (useAmap ? 'OSM' : '高德');
+  });
+
+  render('all');
+  cluster.addTo(map);
+  const bounds = DATA.restaurants.filter(r => typeof r.lat === 'number').map(r => [r.lat,r.lng]);
+  if (bounds.length > 1) map.fitBounds(bounds, {padding:[40,40]});
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,31 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# 凭证与本地配置（绝不提交）
+.env
+.env.*
+*.key
+mcp.json
+mcp.local.json
+*_credential.json
+bili_credential.json
+
+# 打包产物（请改用 GitHub Release 发布）
+*.zip
+*.tar.gz
+dist/
+build/
+
+# 运行时输出
+*.html.bak
+*_map_output.html
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
